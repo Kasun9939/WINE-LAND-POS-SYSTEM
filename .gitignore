@@ -1,0 +1,20 @@
+# build output
+target/
+out/
+sources.txt
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+nbproject/private/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# secrets
+.env

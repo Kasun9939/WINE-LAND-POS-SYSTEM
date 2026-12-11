@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  KiwiTill integrations (Mule 4)
+
+  1. End-of-day sync  : every night at 11:30pm NZ time, read the day's figures from the KiwiTill API,
+                        turn them into an accounting journal with DataWeave, and post it to the accounting system.
+  2. Low-stock reorder: every hour, read low-stock products from KiwiTill and send a purchase order request
+                        to the supplier system (only when something is low).
+  3. Mock systems     : two small flows that pretend to be the accounting and supplier systems,
+                        so everything runs on your own computer.
+
+  Test by hand (Mule runs on port 8081, KiwiTill server on 8080):
+     http://localhost:8081/sync/eod                 today's end of day
+     http://localhost:8081/sync/eod?date=2026-12-10 a given day
+     http://localhost:8081/sync/low-stock
+-->
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ============================== configuration ============================== -->
+
+    <configuration-properties doc:name="Configuration properties" file="config.properties"/>
+    <configuration doc:name="Configuration" defaultErrorHandler-ref="kiwitill-error-handler"/>
+
+    <http:listener-config name="Mule_Listener" doc:name="HTTP listener (port 8081)">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="KiwiTill_API" doc:name="KiwiTill POS API">
+        <http:request-connection host="${kiwitill.host}" port="${kiwitill.port}"/>
+    </http:request-config>
+
+    <http:request-config name="Accounting_API" doc:name="Accounting system API">
+        <http:request-connection host="${accounting.host}" port="${accounting.port}"/>
+    </http:request-config>
+
+    <http:request-config name="Supplier_API" doc:name="Supplier system API">
+        <http:request-connection host="${supplier.host}" port="${supplier.port}"/>
+    </http:request-config>
+
+    <!-- ============================== 1. end-of-day sync ============================== -->
+
+    <flow name="eod-sync-scheduled" doc:name="End of day - nightly schedule">
+        <scheduler doc:name="Every night 11:30pm NZ">
+            <scheduling-strategy>
+                <cron expression="${eod.cron}" timeZone="Pacific/Auckland"/>
+            </scheduling-strategy>
+        </scheduler>
+        <set-variable doc:name="Trading date = today (NZ)" variableName="tradingDate"
+                      value="#[(now() &gt;&gt; 'Pacific/Auckland') as String {format: 'yyyy-MM-dd'}]"/>
+        <flow-ref doc:name="Run the sync" name="eod-sync"/>
+    </flow>
+
+    <flow name="eod-sync-manual" doc:name="End of day - run by hand">
+        <http:listener doc:name="GET /sync/eod" config-ref="Mule_Listener" path="/sync/eod" allowedMethods="GET"/>
+        <set-variable doc:name="Trading date from ?date= or today" variableName="tradingDate"
+                      value="#[attributes.queryParams.date default ((now() &gt;&gt; 'Pacific/Auckland') as String {format: 'yyyy-MM-dd'})]"/>
+        <flow-ref doc:name="Run the sync" name="eod-sync"/>
+    </flow>
+
+    <sub-flow name="eod-sync" doc:name="End of day sync steps">
+        <logger doc:name="Log start" level="INFO" message="#['End-of-day sync starting for ' ++ vars.tradingDate]"/>
+
+        <!-- 1. Extract: call the KiwiTill REST API -->
+        <http:request doc:name="GET end-of-day report from KiwiTill" method="GET" config-ref="KiwiTill_API"
+                      path="/api/reports/end-of-day">
+            <http:query-params><![CDATA[#[output application/java --- { date: vars.tradingDate }]]]></http:query-params>
+        </http:request>
+        <logger doc:name="Log report" level="INFO"
+                message="#['KiwiTill report: ' ++ (payload.saleCount as String) ++ ' sales, net ' ++ (payload.netSales as String)]"/>
+
+        <!-- 2. Transform: KiwiTill report -> double-entry accounting journal -->
+        <ee:transform doc:name="Report to accounting journal (DataWeave)">
+            <ee:message>
+                <ee:set-payload resource="dwl/eod-to-journal.dwl"/>
+            </ee:message>
+        </ee:transform>
+
+        <!-- 3. Validate: never post a journal that doesn't balance -->
+        <choice doc:name="Does the journal balance?">
+            <when expression="#[payload.totalDebit != payload.totalCredit]">
+                <raise-error doc:name="Stop: unbalanced" type="KIWITILL:UNBALANCED_JOURNAL"
+                             description="Journal debits and credits are not equal"/>
+            </when>
+            <otherwise>
+                <logger doc:name="Balanced" level="INFO" message="#['Journal ' ++ payload.reference ++ ' balances at ' ++ (payload.totalDebit as String)]"/>
+            </otherwise>
+        </choice>
+
+        <!-- 4. Load: post to the accounting system, retrying if it is briefly unavailable -->
+        <until-successful doc:name="Retry up to 3 times" maxRetries="3" millisBetweenRetries="5000">
+            <http:request doc:name="POST journal to accounting" method="POST" config-ref="Accounting_API"
+                          path="${accounting.path}"/>
+        </until-successful>
+        <logger doc:name="Log done" level="INFO" message="#['Accounting replied: ' ++ write(payload, 'application/json', {indent: false})]"/>
+    </sub-flow>
+
+    <!-- ============================== 2. low-stock reorder ============================== -->
+
+    <flow name="low-stock-scheduled" doc:name="Low stock - every hour">
+        <scheduler doc:name="Every hour">
+            <scheduling-strategy>
+                <fixed-frequency frequency="1" timeUnit="HOURS"/>
+            </scheduling-strategy>
+        </scheduler>
+        <flow-ref doc:name="Check stock" name="low-stock-reorder"/>
+    </flow>
+
+    <flow name="low-stock-manual" doc:name="Low stock - run by hand">
+        <http:listener doc:name="GET /sync/low-stock" config-ref="Mule_Listener" path="/sync/low-stock" allowedMethods="GET"/>
+        <flow-ref doc:name="Check stock" name="low-stock-reorder"/>
+    </flow>
+
+    <sub-flow name="low-stock-reorder" doc:name="Low stock steps">
+        <http:request doc:name="GET low-stock products from KiwiTill" method="GET" config-ref="KiwiTill_API"
+                      path="/api/products/low-stock"/>
+        <choice doc:name="Anything low?">
+            <when expression="#[isEmpty(payload)]">
+                <set-payload doc:name="Nothing to order" value='#[output application/json --- { status: "NOTHING_TO_ORDER" }]'/>
+            </when>
+            <otherwise>
+                <ee:transform doc:name="Products to purchase order (DataWeave)">
+                    <ee:message>
+                        <ee:set-payload resource="dwl/low-stock-to-po.dwl"/>
+                    </ee:message>
+                </ee:transform>
+                <http:request doc:name="POST purchase order to supplier" method="POST" config-ref="Supplier_API"
+                              path="${supplier.path}"/>
+            </otherwise>
+        </choice>
+        <logger doc:name="Log result" level="INFO" message="#['Low-stock check: ' ++ write(payload, 'application/json', {indent: false})]"/>
+    </sub-flow>
+
+    <!-- ============================== 3. mock outside systems ============================== -->
+
+    <flow name="mock-accounting-system" doc:name="MOCK accounting system">
+        <http:listener doc:name="POST /accounting/journals" config-ref="Mule_Listener" path="/accounting/journals" allowedMethods="POST"/>
+        <logger doc:name="Log journal" level="INFO" message="#['[MOCK ACCOUNTING] received ' ++ write(payload, 'application/json', {indent: false})]"/>
+        <ee:transform doc:name="Accounting reply">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "POSTED",
+    journalId: "JNL-" ++ (payload.reference default "unknown"),
+    lines: sizeOf(payload.lines default []),
+    total: payload.totalDebit
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </flow>
+
+    <flow name="mock-supplier-system" doc:name="MOCK supplier system">
+        <http:listener doc:name="POST /supplier/purchase-orders" config-ref="Mule_Listener" path="/supplier/purchase-orders" allowedMethods="POST"/>
+        <logger doc:name="Log order" level="INFO" message="#['[MOCK SUPPLIER] received ' ++ write(payload, 'application/json', {indent: false})]"/>
+        <ee:transform doc:name="Supplier reply">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "ORDER_RECEIVED",
+    orderRef: "PO-" ++ ((now() as Number) as String),
+    lines: sizeOf(payload.lines default [])
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </flow>
+
+    <!-- ============================== error handling ============================== -->
+
+    <error-handler name="kiwitill-error-handler" doc:name="KiwiTill error handler">
+        <on-error-propagate doc:name="Unbalanced journal" type="KIWITILL:UNBALANCED_JOURNAL">
+            <logger level="ERROR" message="#['Journal NOT posted: ' ++ (error.description default '')]"/>
+        </on-error-propagate>
+        <on-error-propagate doc:name="A system is down" type="HTTP:CONNECTIVITY, HTTP:TIMEOUT, MULE:RETRY_EXHAUSTED">
+            <logger level="ERROR" message="#['Could not reach KiwiTill or the accounting/supplier system: ' ++ (error.description default '')]"/>
+        </on-error-propagate>
+        <on-error-propagate doc:name="Anything else" type="ANY">
+            <logger level="ERROR" message="#['Integration failed: ' ++ (error.description default '')]"/>
+        </on-error-propagate>
+    </error-handler>
+</mule>

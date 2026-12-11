@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en-NZ">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wine Land POS</title>
+  <meta name="claude:search" content="A point-of-sale till for a New Zealand liquor and convenience store. A cashier adds products to a sale, confirms an R18 ID check, takes cash or EFTPOS with GST and 10c cash rounding, and prints a receipt or tax invoice. Also has refunds with a manager PIN, inventory with low-stock alerts, loyalty members and an end-of-day cash-up. Looks like a retail checkout screen with product keys and a paper receipt.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Courier+Prime:wght@400;700&display=swap">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><h1>Wine Land</h1><span id="storeName">Point of sale</span></div>
+  <nav class="tabs" aria-label="Till sections">
+    <a href="#checkout" data-tab="checkout">Checkout</a>
+    <a href="#refunds" data-tab="refunds">Refunds</a>
+    <a href="#inventory" data-tab="inventory">Inventory</a>
+    <a href="#members" data-tab="members">Members</a>
+    <a href="#end-of-day" data-tab="end-of-day">End of day</a>
+  </nav>
+  <div class="clock" id="clock"></div>
+</header>
+
+<!-- ============ 1. CHECKOUT ============ -->
+<main>
+<section class="view" id="view-checkout">
+  <div class="till">
+    <div class="pane">
+      <form class="scan" id="scanForm" autocomplete="off">
+        <label class="sr" for="scan">Scan a barcode or search products</label>
+        <input id="scan" type="search" placeholder="Scan barcode or search products" enterkeyhint="go">
+        <button class="btn primary" type="submit">Add</button>
+      </form>
+      <div class="chips" id="cats" role="group" aria-label="Categories"></div>
+      <div class="grid" id="grid"><p class="empty">Loading products…</p></div>
+    </div>
+
+    <aside class="pane cart-pane" aria-label="Current sale">
+      <div class="cart-head">
+        <h2>Current sale</h2>
+        <button class="btn ghost small danger" id="voidSale" type="button">Void sale</button>
+      </div>
+      <div class="member-bar" id="memberBar"></div>
+      <ol class="cart" id="cart"></ol>
+      <dl class="totals" id="totals"></dl>
+      <div id="saleNotices"></div>
+      <div class="pay-row">
+        <button class="btn big" id="payCash" type="button">Cash</button>
+        <button class="btn big primary" id="payEftpos" type="button">EFTPOS</button>
+      </div>
+      <p class="fine">All prices include GST (15%). Cash totals round to the nearest 10c.</p>
+    </aside>
+  </div>
+</section>
+
+<!-- ============ 2. REFUNDS ============ -->
+<section class="view" id="view-refunds" hidden>
+  <div class="view-head">
+    <div><h2>Refunds</h2><p>Find the original receipt, pick the items coming back, and get a manager to approve.</p></div>
+  </div>
+  <div class="two">
+    <div class="pane" id="refundPanel"><p class="empty">Choose a receipt to start a refund.</p></div>
+    <div class="pane">
+      <form class="scan" id="findReceipt">
+        <label class="sr" for="receiptNo">Receipt number</label>
+        <input id="receiptNo" placeholder="Receipt number, e.g. KT-000001" autocomplete="off">
+        <button class="btn" type="submit">Find</button>
+      </form>
+      <h3 style="font-size:15px;margin:16px 0 6px">Recent receipts</h3>
+      <div id="recent"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 3. INVENTORY ============ -->
+<section class="view" id="view-inventory" hidden>
+  <div class="view-head">
+    <div><h2>Inventory</h2><p id="invSummary">Stock on hand and reorder alerts.</p></div>
+  </div>
+  <div class="pane">
+    <div class="toolbar">
+      <label class="sr" for="invSearch">Search stock</label>
+      <input id="invSearch" type="search" placeholder="Search name, barcode or category">
+      <label class="check"><input type="checkbox" id="lowOnly"> Low stock only</label>
+    </div>
+    <table class="stack">
+      <thead><tr><th>Product</th><th>Category</th><th>Barcode</th><th class="num">Price</th><th class="num">Member</th><th class="num">In stock</th><th class="num">Reorder at</th><th></th></tr></thead>
+      <tbody id="invRows"></tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 4. MEMBERS ============ -->
+<section class="view" id="view-members" hidden>
+  <div class="view-head">
+    <div><h2>Loyalty members</h2><p>Members get member prices and earn 1 point per dollar.</p></div>
+  </div>
+  <div class="two">
+    <div class="pane">
+      <div class="toolbar">
+        <label class="sr" for="memSearch">Search members</label>
+        <input id="memSearch" type="search" placeholder="Search by name or phone">
+      </div>
+      <table class="stack">
+        <thead><tr><th>Name</th><th>Phone</th><th class="num">Points</th><th></th></tr></thead>
+        <tbody id="memRows"></tbody>
+      </table>
+    </div>
+    <form class="pane form" id="memForm" novalidate>
+      <h3 style="font-size:18px">Sign up a new member</h3>
+      <label class="field">Full name <input name="name" required autocomplete="off"></label>
+      <label class="field">Mobile <input name="phone" required inputmode="tel" placeholder="0211234567" autocomplete="off"></label>
+      <label class="field">Email (optional) <input name="email" type="email" autocomplete="off"></label>
+      <button class="btn primary" type="submit">Create member</button>
+    </form>
+  </div>
+</section>
+
+<!-- ============ 5. END OF DAY ============ -->
+<section class="view" id="view-end-of-day" hidden>
+  <div class="view-head">
+    <div><h2>End of day</h2><p>Sales summary and cash-up for the till.</p></div>
+    <label class="field" style="width:200px">Trading day <input type="date" id="eodDate"></label>
+  </div>
+  <div class="kpis" id="eodKpis"></div>
+  <div class="two">
+    <div class="pane"><h3 style="font-size:17px;margin-bottom:6px">Takings</h3><dl class="ledger" id="eodTakings"></dl></div>
+    <div class="pane">
+      <h3 style="font-size:17px;margin-bottom:6px">Cash drawer</h3>
+      <dl class="ledger" id="eodCash"></dl>
+      <label class="field" style="margin-top:14px">Cash counted in drawer <input id="counted" inputmode="decimal" placeholder="0.00"></label>
+      <p id="variance" class="fine" aria-live="polite"></p>
+    </div>
+  </div>
+</section>
+</main>
+
+<p class="demo-note" id="demoNote" hidden>Demo mode: sample store, products and members; nothing is saved. Manager PIN for refunds is 1234.</p>
+
+<div class="overlay" id="overlay" hidden><div class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="js/api.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

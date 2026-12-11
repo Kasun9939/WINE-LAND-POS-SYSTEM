@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-10",
+  "saleCount": 5,
+  "refundCount": 1,
+  "itemsSold": 16,
+  "grossSales": 540.35,
+  "refunds": 89.99,
+  "netSales": 450.36,
+  "gstCollected": 58.74,
+  "eftposTotal": 372.91,
+  "cashSales": 77.50,
+  "cashRefunds": 0.00,
+  "cashFloat": 200.00,
+  "expectedCash": 277.50,
+  "roundingTotal": 0.05,
+  "memberSavings": 12.00
+}

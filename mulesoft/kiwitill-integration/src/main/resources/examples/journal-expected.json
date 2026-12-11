@@ -1,0 +1,16 @@
+{
+  "reference": "KT-EOD-2026-12-10",
+  "date": "2026-12-10",
+  "source": "KiwiTill POS",
+  "currency": "NZD",
+  "narration": "Daily takings: 5 sales, 1 refunds",
+  "lines": [
+    { "account": "1010", "name": "EFTPOS clearing",  "debit": 372.91, "credit": 0 },
+    { "account": "1000", "name": "Cash on hand",     "debit": 77.50,  "credit": 0 },
+    { "account": "4000", "name": "Sales (excl GST)", "debit": 0,      "credit": 391.62 },
+    { "account": "2200", "name": "GST payable",      "debit": 0,      "credit": 58.74 },
+    { "account": "4900", "name": "Cash rounding",    "debit": 0,      "credit": 0.05 }
+  ],
+  "totalDebit": 450.41,
+  "totalCredit": 450.41
+}
